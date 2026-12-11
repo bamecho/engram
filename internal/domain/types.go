@@ -129,6 +129,22 @@ func (s SourceStatus) Valid() bool {
 	}
 }
 
+type SessionMode string
+
+const (
+	SessionModeStandard SessionMode = "standard"
+	SessionModeSideChat SessionMode = "side_chat"
+)
+
+func (m SessionMode) Valid() bool {
+	switch m {
+	case SessionModeStandard, SessionModeSideChat:
+		return true
+	default:
+		return false
+	}
+}
+
 type TerminalStatus string
 
 const (

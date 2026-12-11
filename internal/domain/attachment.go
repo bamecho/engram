@@ -10,13 +10,15 @@ type AttachmentSourceKind string
 const (
 	AttachmentSourceInlineBytes AttachmentSourceKind = "inline_bytes"
 	AttachmentSourceLocalFile   AttachmentSourceKind = "local_file"
+	AttachmentSourceUnresolved  AttachmentSourceKind = "unresolved"
 )
 
 type AttachmentSource struct {
 	Kind         AttachmentSourceKind `json:"kind"`
 	Bytes        []byte               `json:"bytes,omitempty"`
 	Path         string               `json:"path,omitempty"`
-	MediaType    MediaType            `json:"media_type"`
+	Reason       string               `json:"reason,omitempty"`
+	MediaType    MediaType            `json:"media_type,omitempty"`
 	OriginalName string               `json:"original_name,omitempty"`
 }
 
@@ -38,22 +40,51 @@ func LocalFileAttachmentSource(path string, mediaType MediaType, originalName st
 	}
 }
 
-func (s AttachmentSource) Validate() error {
-	if strings.TrimSpace(string(s.MediaType)) == "" {
-		return fmt.Errorf("attachment source media_type is required")
+func UnresolvedAttachmentSource(reason string, mediaType MediaType, originalName string) AttachmentSource {
+	return AttachmentSource{
+		Kind:         AttachmentSourceUnresolved,
+		Reason:       reason,
+		MediaType:    mediaType,
+		OriginalName: originalName,
 	}
+}
+
+func (s AttachmentSource) Validate() error {
 	switch s.Kind {
 	case AttachmentSourceInlineBytes:
+		if strings.TrimSpace(string(s.MediaType)) == "" {
+			return fmt.Errorf("inline_bytes attachment source requires media_type")
+		}
 		if s.Path != "" {
 			return fmt.Errorf("inline_bytes attachment source must not specify path")
 		}
+		if s.Reason != "" {
+			return fmt.Errorf("inline_bytes attachment source must not specify reason")
+		}
 		return nil
 	case AttachmentSourceLocalFile:
+		if strings.TrimSpace(string(s.MediaType)) == "" {
+			return fmt.Errorf("local_file attachment source requires media_type")
+		}
 		if strings.TrimSpace(s.Path) == "" {
 			return fmt.Errorf("local_file attachment source requires path")
 		}
 		if len(s.Bytes) > 0 {
 			return fmt.Errorf("local_file attachment source must not specify inline bytes")
+		}
+		if s.Reason != "" {
+			return fmt.Errorf("local_file attachment source must not specify reason")
+		}
+		return nil
+	case AttachmentSourceUnresolved:
+		if strings.TrimSpace(s.Reason) == "" {
+			return fmt.Errorf("unresolved attachment source requires reason")
+		}
+		if s.Path != "" {
+			return fmt.Errorf("unresolved attachment source must not specify path")
+		}
+		if len(s.Bytes) > 0 {
+			return fmt.Errorf("unresolved attachment source must not specify inline bytes")
 		}
 		return nil
 	default:

@@ -320,9 +320,23 @@ type NodePayload interface {
 	Validate() error
 }
 
+type FileReference struct {
+	Path      string    `json:"path,omitempty"`
+	Filename  string    `json:"filename,omitempty"`
+	MediaType MediaType `json:"media_type,omitempty"`
+}
+
+func (r FileReference) Validate() error {
+	if strings.TrimSpace(r.Path) == "" && strings.TrimSpace(r.Filename) == "" {
+		return fmt.Errorf("file reference requires path or filename")
+	}
+	return nil
+}
+
 type UserPayload struct {
-	Input         UserInput      `json:"input"`
-	AttachmentIDs []AttachmentID `json:"attachment_ids,omitempty"`
+	Input           UserInput       `json:"input"`
+	AttachmentIDs   []AttachmentID  `json:"attachment_ids,omitempty"`
+	ReferencedFiles []FileReference `json:"referenced_files,omitempty"`
 }
 
 func (*UserPayload) nodePayload()                 {}
@@ -332,7 +346,15 @@ func (p *UserPayload) Validate() error {
 	if p == nil {
 		return fmt.Errorf("user payload is nil")
 	}
-	return p.Input.Validate()
+	if err := p.Input.Validate(); err != nil {
+		return err
+	}
+	for i := range p.ReferencedFiles {
+		if err := p.ReferencedFiles[i].Validate(); err != nil {
+			return fmt.Errorf("referenced_files[%d]: %w", i, err)
+		}
+	}
+	return nil
 }
 
 type AssistantPayload struct {
@@ -589,6 +611,7 @@ type Session struct {
 	SourceStatus   SourceStatus        `json:"source_status"`
 	Identity       SessionIdentity     `json:"identity"`
 	Origin         SessionOrigin       `json:"origin"`
+	Mode           SessionMode         `json:"mode"`
 	RootNodeID     NodeID              `json:"root_node_id"`
 	ActiveHeadID   NodeID              `json:"active_head_id"`
 	Nodes          []Node              `json:"nodes"`
@@ -781,7 +804,7 @@ func HasSubstantiveNodes(nodes []Node) bool {
 			if p == nil {
 				continue
 			}
-			if len(p.AttachmentIDs) > 0 {
+			if len(p.AttachmentIDs) > 0 || len(p.ReferencedFiles) > 0 {
 				return true
 			}
 			if p.Input.Kind == UserInputPrompt && strings.TrimSpace(p.Input.Text) != "" {

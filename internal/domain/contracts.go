@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,45 @@ type DiscoveredCandidate struct {
 	Fidelity         SourceFidelity `json:"fidelity"`
 }
 
+type InventoryStatusKind string
+
+const (
+	InventoryComplete   InventoryStatusKind = "complete"
+	InventoryIncomplete InventoryStatusKind = "incomplete"
+)
+
+type InventoryStatus struct {
+	Kind   InventoryStatusKind `json:"kind"`
+	Reason string              `json:"reason,omitempty"`
+}
+
+func CompleteInventory() InventoryStatus {
+	return InventoryStatus{Kind: InventoryComplete}
+}
+
+func IncompleteInventory(reason string) InventoryStatus {
+	return InventoryStatus{Kind: InventoryIncomplete, Reason: reason}
+}
+
+func (s InventoryStatus) Valid() bool {
+	switch s.Kind {
+	case InventoryComplete:
+		return s.Reason == ""
+	case InventoryIncomplete:
+		return strings.TrimSpace(s.Reason) != ""
+	default:
+		return false
+	}
+}
+
+type ScopeDiscovery struct {
+	SourceKind  SourceKind            `json:"source_kind"`
+	ScopeKey    ScopeKey              `json:"scope_key"`
+	Status      InventoryStatus       `json:"status"`
+	Candidates  []DiscoveredCandidate `json:"candidates,omitempty"`
+	FailedItems []FailedItem          `json:"failed_items,omitempty"`
+}
+
 type ExtractedSessionDraft struct {
 	Locator           SourceLocator      `json:"locator"`
 	RawSessionID      RawSessionID       `json:"raw_session_id"`
@@ -28,6 +68,7 @@ type ExtractedSessionDraft struct {
 	TerminalStatus    TerminalStatus     `json:"terminal_status"`
 	Identity          SessionIdentity    `json:"identity"`
 	Origin            SessionOrigin      `json:"origin"`
+	Mode              SessionMode        `json:"mode"`
 	RootNodeID        NodeID             `json:"root_node_id"`
 	ActiveHeadID      NodeID             `json:"active_head_id"`
 	Nodes             []Node             `json:"nodes"`
@@ -160,15 +201,16 @@ type PruneOutcome struct {
 }
 
 type SessionFilter struct {
-	SourceKind            *SourceKind `json:"source_kind,omitempty"`
-	ProjectDir            string      `json:"project_dir,omitempty"`
-	From                  *time.Time  `json:"from,omitempty"`
-	To                    *time.Time  `json:"to,omitempty"`
-	TitleQuery            string      `json:"title_query,omitempty"`
-	HasSubagents          *bool       `json:"has_subagents,omitempty"`
-	HasCompactions        *bool       `json:"has_compactions,omitempty"`
-	HasMissingAttachments *bool       `json:"has_missing_attachments,omitempty"`
-	SourceMissing         *bool       `json:"source_missing,omitempty"`
+	SourceKind            *SourceKind  `json:"source_kind,omitempty"`
+	Mode                  *SessionMode `json:"mode,omitempty"`
+	ProjectDir            string       `json:"project_dir,omitempty"`
+	From                  *time.Time   `json:"from,omitempty"`
+	To                    *time.Time   `json:"to,omitempty"`
+	TitleQuery            string       `json:"title_query,omitempty"`
+	HasSubagents          *bool        `json:"has_subagents,omitempty"`
+	HasCompactions        *bool        `json:"has_compactions,omitempty"`
+	HasMissingAttachments *bool        `json:"has_missing_attachments,omitempty"`
+	SourceMissing         *bool        `json:"source_missing,omitempty"`
 }
 
 type SessionSummary struct {
@@ -180,6 +222,7 @@ type SessionSummary struct {
 	EndedAt                *time.Time     `json:"ended_at,omitempty"`
 	TerminalStatus         TerminalStatus `json:"terminal_status"`
 	SourceStatus           SourceStatus   `json:"source_status"`
+	Mode                   SessionMode    `json:"mode"`
 	IsSubagent             bool           `json:"is_subagent"`
 	ChildSubagentCount     int            `json:"child_subagent_count"`
 	CompactionCount        int            `json:"compaction_count"`
@@ -303,7 +346,7 @@ type InspectView struct {
 
 type SourceAdapter interface {
 	Kind() SourceKind
-	Discover(ctx context.Context, scope ExtractScope, cfg SourceConfig) ([]DiscoveredCandidate, error)
+	Discover(ctx context.Context, scope ExtractScope, cfg SourceConfig) ([]ScopeDiscovery, error)
 	Parse(ctx context.Context, candidate DiscoveredCandidate, prev *SyncState) (SourceParseOutcome, error)
 }
 

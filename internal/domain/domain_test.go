@@ -30,6 +30,7 @@ func makeValidSession() *Session {
 		SourceStatus:   SourceStatusOnline,
 		Identity:       PrimaryIdentity(),
 		Origin:         DirectOrigin(),
+		Mode:           SessionModeStandard,
 		RootNodeID:     "n1",
 		ActiveHeadID:   "n6",
 		Nodes: []Node{
@@ -491,6 +492,26 @@ func TestValidateSessionTree_InvalidShapes_R6_R8_R9(t *testing.T) {
 				s.Origin = SessionOrigin{Kind: SessionOriginHandedOffFrom, SourceSessionID: "other", SourceNodeID: "n1"}
 			},
 		},
+		{
+			name: "empty session mode rejected",
+			mutate: func(s *Session) {
+				s.Mode = ""
+			},
+		},
+		{
+			name: "invalid session mode rejected",
+			mutate: func(s *Session) {
+				s.Mode = SessionMode("unknown_mode")
+			},
+		},
+		{
+			name: "user payload with invalid file reference rejected",
+			mutate: func(s *Session) {
+				s.Nodes[1].Payload.(*UserPayload).ReferencedFiles = []FileReference{
+					{Path: "   ", Filename: "\t", MediaType: "text/plain"},
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -581,6 +602,254 @@ func TestSessionHelpers_TreeNavigationAndEmptyShell(t *testing.T) {
 	}
 	if emptyShell.HasSubstantiveContent() {
 		t.Fatalf("expected heartbeat + whitespace prompt to be empty shell")
+	}
+
+	refOnly := []Node{
+		{
+			ID:         "r1",
+			Visibility: VisibilityVisible,
+			Payload: &UserPayload{
+				Input: PromptInput("   "),
+				ReferencedFiles: []FileReference{
+					{Path: "/work/engram/README.md", Filename: "README.md", MediaType: "text/markdown"},
+				},
+			},
+		},
+	}
+	if !HasSubstantiveNodes(refOnly) {
+		t.Fatalf("expected user node with referenced_files to be substantive")
+	}
+}
+
+func TestSessionModeAndBuildSessionFromDraft(t *testing.T) {
+	if !SessionModeStandard.Valid() || !SessionModeSideChat.Valid() {
+		t.Fatalf("expected standard and side_chat session modes to be valid")
+	}
+	if SessionMode("").Valid() || SessionMode("ephemeral").Valid() {
+		t.Fatalf("expected empty and unknown session modes to be invalid")
+	}
+
+	now := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
+	baseDraft := func(mode SessionMode) SessionDraft {
+		return SessionDraft{
+			Draft: ExtractedSessionDraft{
+				Locator: SourceLocator{
+					SourceKind: SourceKindZCode,
+					ScopeKey:   "/home/dev/.zcode/db.sqlite",
+					SourcePath: "/home/dev/.zcode/db.sqlite",
+				},
+				RawSessionID:   "raw-mode-1",
+				StartedAt:      now,
+				TerminalStatus: TerminalStatusCompleted,
+				Identity:       PrimaryIdentity(),
+				Origin:         DirectOrigin(),
+				Mode:           mode,
+				RootNodeID:     "n1",
+				ActiveHeadID:   "n1",
+				Nodes: []Node{
+					{
+						ID:             "n1",
+						Visibility:     VisibilityVisible,
+						InModelContext: true,
+						Payload:        &UserPayload{Input: PromptInput("hi")},
+					},
+				},
+				Fingerprint: "fp-1",
+				Fidelity:    SourceFidelityFull,
+			},
+		}
+	}
+
+	defaulted := BuildSessionFromDraft(baseDraft(""), SourceStatusOnline, now)
+	if defaulted.Mode != SessionModeStandard {
+		t.Fatalf("BuildSessionFromDraft empty mode = %q, want %q", defaulted.Mode, SessionModeStandard)
+	}
+	if err := ValidateSessionTree(&defaulted); err != nil {
+		t.Fatalf("defaulted session failed validation: %v", err)
+	}
+
+	sideChat := BuildSessionFromDraft(baseDraft(SessionModeSideChat), SourceStatusOnline, now)
+	if sideChat.Mode != SessionModeSideChat {
+		t.Fatalf("BuildSessionFromDraft side_chat mode = %q, want %q", sideChat.Mode, SessionModeSideChat)
+	}
+	if err := ValidateSessionTree(&sideChat); err != nil {
+		t.Fatalf("side_chat session failed validation: %v", err)
+	}
+
+	raw, err := json.Marshal(sideChat)
+	if err != nil {
+		t.Fatalf("marshal side_chat session: %v", err)
+	}
+	var decoded Session
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal side_chat session: %v", err)
+	}
+	if decoded.Mode != SessionModeSideChat {
+		t.Fatalf("decoded mode = %q, want %q", decoded.Mode, SessionModeSideChat)
+	}
+
+	invalid := BuildSessionFromDraft(baseDraft(SessionMode("bogus")), SourceStatusOnline, now)
+	if err := ValidateSessionTree(&invalid); !errors.Is(err, ErrTreeInvariantViolation) {
+		t.Fatalf("expected ErrTreeInvariantViolation for invalid draft mode, got %v", err)
+	}
+
+	modeFilter := SessionModeSideChat
+	filter := SessionFilter{Mode: &modeFilter}
+	summary := SessionSummary{ID: sideChat.ID, SourceKind: sideChat.SourceKind, Mode: SessionModeSideChat}
+	if filter.Mode == nil || *filter.Mode != SessionModeSideChat || summary.Mode != SessionModeSideChat {
+		t.Fatalf("expected Mode field on SessionFilter and SessionSummary")
+	}
+}
+
+func TestFileReferenceAndUserPayloadReferencedFiles(t *testing.T) {
+	validRefs := []FileReference{
+		{Path: "/repo/main.go"},
+		{Filename: "README.md"},
+		{Path: "/repo/README.md", Filename: "README.md", MediaType: "text/markdown"},
+	}
+	for i, ref := range validRefs {
+		if err := ref.Validate(); err != nil {
+			t.Fatalf("valid FileReference[%d] rejected: %v", i, err)
+		}
+	}
+
+	invalidRefs := []FileReference{
+		{},
+		{MediaType: "text/plain"},
+		{Path: "   ", Filename: "\n\t"},
+	}
+	for i, ref := range invalidRefs {
+		if err := ref.Validate(); err == nil {
+			t.Fatalf("invalid FileReference[%d] accepted: %+v", i, ref)
+		}
+	}
+
+	payload := &UserPayload{
+		Input:           PromptInput("Summarize attached files"),
+		ReferencedFiles: validRefs,
+	}
+	if err := payload.Validate(); err != nil {
+		t.Fatalf("valid UserPayload with referenced_files rejected: %v", err)
+	}
+
+	node := Node{
+		ID:             "u-ref",
+		Visibility:     VisibilityVisible,
+		InModelContext: true,
+		Payload:        payload,
+	}
+	raw, err := json.Marshal(node)
+	if err != nil {
+		t.Fatalf("marshal node with referenced_files: %v", err)
+	}
+	var decoded Node
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal node with referenced_files: %v", err)
+	}
+	up, ok := decoded.Payload.(*UserPayload)
+	if !ok || len(up.ReferencedFiles) != len(validRefs) {
+		t.Fatalf("unexpected decoded UserPayload: %+v", decoded.Payload)
+	}
+	if up.ReferencedFiles[2] != validRefs[2] {
+		t.Fatalf("decoded FileReference = %+v, want %+v", up.ReferencedFiles[2], validRefs[2])
+	}
+}
+
+func TestAttachmentSourceValidation(t *testing.T) {
+	validCases := []struct {
+		name string
+		src  AttachmentSource
+	}{
+		{"inline bytes", InlineAttachmentSource([]byte{1, 2}, "image/png", "a.png")},
+		{"local file", LocalFileAttachmentSource("/tmp/a.png", "image/png", "a.png")},
+		{"unresolved minimal", UnresolvedAttachmentSource("unknown media payload", "", "")},
+		{"unresolved with media type", UnresolvedAttachmentSource("unsupported step.media", "image/webp", "clip.webp")},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.src.Validate(); err != nil {
+				t.Fatalf("expected valid attachment source, got %v", err)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		src  AttachmentSource
+	}{
+		{"inline missing media type", InlineAttachmentSource([]byte{1}, "", "a.png")},
+		{"inline with path", AttachmentSource{Kind: AttachmentSourceInlineBytes, MediaType: "image/png", Path: "/a"}},
+		{"inline with reason", AttachmentSource{Kind: AttachmentSourceInlineBytes, MediaType: "image/png", Reason: "err"}},
+		{"local file missing media type", LocalFileAttachmentSource("/tmp/a.png", "", "")},
+		{"local file missing path", LocalFileAttachmentSource("   ", "image/png", "")},
+		{"local file with bytes", AttachmentSource{Kind: AttachmentSourceLocalFile, Path: "/a", MediaType: "image/png", Bytes: []byte{1}}},
+		{"local file with reason", AttachmentSource{Kind: AttachmentSourceLocalFile, Path: "/a", MediaType: "image/png", Reason: "err"}},
+		{"unresolved empty reason", UnresolvedAttachmentSource("   ", "", "")},
+		{"unresolved with path", AttachmentSource{Kind: AttachmentSourceUnresolved, Reason: "x", Path: "/a"}},
+		{"unresolved with bytes", AttachmentSource{Kind: AttachmentSourceUnresolved, Reason: "x", Bytes: []byte{1}}},
+		{"unknown kind", AttachmentSource{Kind: "bogus", MediaType: "image/png"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.src.Validate(); err == nil {
+				t.Fatalf("expected invalid attachment source to fail: %+v", tc.src)
+			}
+		})
+	}
+}
+
+func TestInventoryStatusAndScopeDiscovery(t *testing.T) {
+	if !CompleteInventory().Valid() {
+		t.Fatalf("CompleteInventory must be valid")
+	}
+	if (InventoryStatus{Kind: InventoryComplete, Reason: "should be empty"}).Valid() {
+		t.Fatalf("complete inventory with reason must be invalid")
+	}
+	if !IncompleteInventory("conversation_summaries.db locked").Valid() {
+		t.Fatalf("IncompleteInventory with reason must be valid")
+	}
+	if IncompleteInventory("").Valid() || IncompleteInventory("   ").Valid() {
+		t.Fatalf("IncompleteInventory without reason must be invalid")
+	}
+	if (InventoryStatus{Kind: "other"}).Valid() {
+		t.Fatalf("unknown inventory status kind must be invalid")
+	}
+
+	disc := ScopeDiscovery{
+		SourceKind: SourceKindAntigravityCLI,
+		ScopeKey:   "/home/dev/.gemini/antigravity-cli",
+		Status:     IncompleteInventory("summary db locked"),
+		Candidates: []DiscoveredCandidate{
+			{
+				Locator: SourceLocator{
+					SourceKind: SourceKindAntigravityCLI,
+					ScopeKey:   "/home/dev/.gemini/antigravity-cli",
+					SourcePath: "/home/dev/.gemini/antigravity-cli/brain/u1/transcript_full.jsonl",
+				},
+				RawSessionID:     "u1",
+				QuickFingerprint: "abc123",
+				Fidelity:         SourceFidelityFull,
+			},
+		},
+		FailedItems: []FailedItem{
+			{SourcePath: "/home/dev/.gemini/antigravity-cli/brain/bad", Reason: "permission denied"},
+		},
+	}
+
+	raw, err := json.Marshal(disc)
+	if err != nil {
+		t.Fatalf("marshal ScopeDiscovery: %v", err)
+	}
+	var decoded ScopeDiscovery
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal ScopeDiscovery: %v", err)
+	}
+	if decoded.SourceKind != disc.SourceKind ||
+		decoded.ScopeKey != disc.ScopeKey ||
+		decoded.Status != disc.Status ||
+		len(decoded.Candidates) != 1 ||
+		len(decoded.FailedItems) != 1 {
+		t.Fatalf("ScopeDiscovery round-trip mismatch: got %+v, want %+v", decoded, disc)
 	}
 }
 
@@ -682,6 +951,7 @@ func BenchmarkValidateSessionTree1000(b *testing.B) {
 		SourceStatus:   SourceStatusOnline,
 		Identity:       PrimaryIdentity(),
 		Origin:         DirectOrigin(),
+		Mode:           SessionModeStandard,
 		RootNodeID:     "n0",
 		ActiveHeadID:   NodeID(fmt.Sprintf("n%d", nodeCount-1)),
 		Nodes:          nodes,

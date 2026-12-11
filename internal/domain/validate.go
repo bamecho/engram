@@ -8,6 +8,10 @@ import (
 
 func BuildSessionFromDraft(sd SessionDraft, sourceStatus SourceStatus, syncedAt time.Time) Session {
 	d := sd.Draft
+	mode := d.Mode
+	if mode == "" {
+		mode = SessionModeStandard
+	}
 	return Session{
 		ID:             DeriveSessionID(d.Locator.SourceKind, d.Locator.ScopeKey, d.RawSessionID),
 		SourceKind:     d.Locator.SourceKind,
@@ -21,6 +25,7 @@ func BuildSessionFromDraft(sd SessionDraft, sourceStatus SourceStatus, syncedAt 
 		SourceStatus:   sourceStatus,
 		Identity:       d.Identity,
 		Origin:         d.Origin,
+		Mode:           mode,
 		RootNodeID:     d.RootNodeID,
 		ActiveHeadID:   d.ActiveHeadID,
 		Nodes:          d.Nodes,
@@ -75,6 +80,9 @@ func ValidateSessionTree(session *Session) error {
 	}
 	if session.Origin.SourceSessionID != "" && session.Origin.SourceSessionID == session.ID {
 		return &TreeInvariantViolationError{Reason: "origin source_session_id cannot reference itself"}
+	}
+	if !session.Mode.Valid() {
+		return &TreeInvariantViolationError{Reason: fmt.Sprintf("invalid mode %q", session.Mode)}
 	}
 	if !session.SyncState.Fidelity.Valid() {
 		return &TreeInvariantViolationError{Reason: fmt.Sprintf("invalid sync_state fidelity %q", session.SyncState.Fidelity)}
