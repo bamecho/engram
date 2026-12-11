@@ -375,23 +375,56 @@ func (a *Adapter) Parse(ctx context.Context, candidate domain.DiscoveredCandidat
 	}, nil
 }
 
-func sqliteReadOnlyDSN(dbPath string) string {
+func sqliteReadOnlyDSN(dbPath string, immutable bool) string {
 	slashPath := filepath.ToSlash(dbPath)
 	r := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
-	return "file:" + r.Replace(slashPath) + "?mode=ro&_pragma=busy_timeout(500)&_pragma=query_only(1)"
+	dsn := "file:" + r.Replace(slashPath) + "?mode=ro&_pragma=busy_timeout(500)&_pragma=query_only(1)"
+	if immutable {
+		dsn += "&immutable=1"
+	}
+	return dsn
 }
 
 func openReadOnlyDB(ctx context.Context, dbPath string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath))
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath, false))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
+		// A checkpointed WAL database inside a read-only (0555) directory fails
+		// with SQLITE_READONLY_CANTINIT because SQLite cannot create -shm;
+		// fall back to immutable=1 only when no non-empty -wal sidecar exists.
+		if canFallbackImmutable(dbPath, err) {
+			immDB, immErr := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath, true))
+			if immErr != nil {
+				return nil, err
+			}
+			immDB.SetMaxOpenConns(1)
+			if pingErr := immDB.PingContext(ctx); pingErr == nil {
+				return immDB, nil
+			}
+			_ = immDB.Close()
+		}
 		return nil, err
 	}
 	return db, nil
+}
+
+func canFallbackImmutable(dbPath string, openErr error) bool {
+	if openErr == nil {
+		return false
+	}
+	msg := strings.ToLower(openErr.Error())
+	if !strings.Contains(msg, "readonly database") && !strings.Contains(msg, "1544") {
+		return false
+	}
+	walInfo, err := os.Stat(dbPath + "-wal")
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return walInfo.Size() == 0
 }
 
 func verifyCoreTables(ctx context.Context, db *sql.DB) error {
