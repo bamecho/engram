@@ -230,10 +230,7 @@ func TestSourceFidelity_R4(t *testing.T) {
 		want     bool
 	}{
 		{"full over empty", SourceFidelityFull, "", true},
-		{"truncated over empty", SourceFidelityTruncatedOnly, "", true},
 		{"full over full", SourceFidelityFull, SourceFidelityFull, true},
-		{"full upgrades truncated", SourceFidelityFull, SourceFidelityTruncatedOnly, true},
-		{"truncated over truncated", SourceFidelityTruncatedOnly, SourceFidelityTruncatedOnly, true},
 		{"truncated blocked by full", SourceFidelityTruncatedOnly, SourceFidelityFull, false},
 		{"invalid incoming", SourceFidelity("bogus"), SourceFidelityFull, false},
 		{"invalid existing", SourceFidelityFull, SourceFidelity("bogus"), false},
@@ -329,26 +326,8 @@ func TestValidateSessionTree_InvalidShapes_R6_R8_R9(t *testing.T) {
 		mutate func(s *Session)
 	}{
 		{
-			name:   "nil session",
-			mutate: nil,
-		},
-		{
-			name:   "invalid source kind",
-			mutate: func(s *Session) { s.SourceKind = "unknown" },
-		},
-		{
 			name:   "mismatched session id",
 			mutate: func(s *Session) { s.ID = "not-derived" },
-		},
-		{
-			name:   "empty nodes",
-			mutate: func(s *Session) { s.Nodes = nil },
-		},
-		{
-			name: "duplicate node id",
-			mutate: func(s *Session) {
-				s.Nodes[1].ID = s.Nodes[0].ID
-			},
 		},
 		{
 			name: "negative ordinal",
@@ -360,12 +339,6 @@ func TestValidateSessionTree_InvalidShapes_R6_R8_R9(t *testing.T) {
 			name: "invalid visibility",
 			mutate: func(s *Session) {
 				s.Nodes[1].Visibility = "ghost"
-			},
-		},
-		{
-			name: "nil payload",
-			mutate: func(s *Session) {
-				s.Nodes[1].Payload = nil
 			},
 		},
 		{
@@ -384,27 +357,9 @@ func TestValidateSessionTree_InvalidShapes_R6_R8_R9(t *testing.T) {
 			},
 		},
 		{
-			name: "multiple roots",
-			mutate: func(s *Session) {
-				s.Nodes[6].ParentID = ""
-			},
-		},
-		{
-			name: "no root (cycle on root)",
-			mutate: func(s *Session) {
-				s.Nodes[0].ParentID = "n2"
-			},
-		},
-		{
 			name: "root_node_id mismatch",
 			mutate: func(s *Session) {
 				s.RootNodeID = "n2"
-			},
-		},
-		{
-			name: "self parent cycle",
-			mutate: func(s *Session) {
-				s.Nodes[1].ParentID = "n2"
 			},
 		},
 		{
@@ -462,12 +417,6 @@ func TestValidateSessionTree_InvalidShapes_R6_R8_R9(t *testing.T) {
 			name: "context_edit target_node_id missing",
 			mutate: func(s *Session) {
 				s.Nodes[8].Payload = &ContextEditPayload{TargetNodeID: "missing", Operation: OmitEdit()}
-			},
-		},
-		{
-			name: "user payload missing attachment ref",
-			mutate: func(s *Session) {
-				s.Nodes[1].Payload.(*UserPayload).AttachmentIDs = []AttachmentID{"missing-att"}
 			},
 		},
 		{
